@@ -1,0 +1,314 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy import signal
+from scipy.fft import fft, fftfreq
+import os
+
+class CommunicationSystem:
+    """Complete AM/FM modulation and demodulation simulation system"""
+    
+    def __init__(self, fs=50000, duration=1.0, fc=10000, fm=1000):
+        self.fs = fs  # Sampling frequency (Hz)
+        self.duration = duration  # Signal duration (seconds)
+        self.fc = fc  # Carrier frequency (Hz)
+        self.fm = fm  # Message frequency (Hz)
+        self.t = np.arange(0, duration, 1/fs)  # Time vector (seconds)
+        
+    def generate_message(self, amplitude=1.0):
+        """Generate a single-tone sinusoidal message signal"""
+        m = amplitude * np.sin(2 * np.pi * self.fm * self.t)  # Sinusoidal message signal
+        return m
+    
+    def am_modulate(self, m, ka=0.5, Ac=1.0):
+        """Amplitude Modulation (DSB-AM with carrier)"""
+        carrier = Ac * np.cos(2 * np.pi * self.fc * self.t)  # Carrier signal
+        s_am = Ac * (1 + ka * m) * np.cos(2 * np.pi * self.fc * self.t)  # AM modulated signal
+        return s_am
+    
+    def am_demodulate(self, r, cutoff_freq=None):
+        """AM Demodulation using envelope detection"""
+        envelope = np.abs(r)  # Rectify signal to get envelope
+        
+        if cutoff_freq is None:
+            cutoff_freq = 2 * self.fm  # Default cutoff frequency
+        else:
+            pass
+        
+        nyquist = self.fs / 2  # Nyquist frequency
+        normal_cutoff = cutoff_freq / nyquist  # Normalized cutoff frequency
+        b, a = signal.butter(5, normal_cutoff, btype='low')  # Butterworth filter coefficients
+        
+        m_hat = signal.filtfilt(b, a, envelope)  # Apply low-pass filter
+        
+        m_hat = m_hat - np.mean(m_hat)  # Remove DC component
+        
+        return m_hat
+    
+    def fm_modulate(self, m, kf=5000, Ac=1.0):
+        """Frequency Modulation"""
+        dt = 1 / self.fs  # Time step (seconds)
+        integrated_m = np.cumsum(m) * dt  # Integrate message signal
+        
+        phase = 2 * np.pi * self.fc * self.t + 2 * np.pi * kf * integrated_m  # Instantaneous phase
+        s_fm = Ac * np.cos(phase)  # FM modulated signal
+        
+        return s_fm
+    
+    def fm_demodulate(self, r, cutoff_freq=None):
+        """FM Demodulation using phase-based method (Hilbert transform)"""
+        analytic = signal.hilbert(r)  # Analytic signal (complex)
+        
+        inst_phase = np.unwrap(np.angle(analytic))  # Unwrapped instantaneous phase
+        
+        inst_freq = np.diff(inst_phase) / (2 * np.pi) * self.fs  # Instantaneous frequency (Hz)
+        
+        inst_freq = np.append(inst_freq, inst_freq[-1])  # Pad to maintain length
+        
+        m_hat = inst_freq - self.fc  # Remove carrier frequency to get baseband
+        
+        if cutoff_freq is None:
+            cutoff_freq = 2 * self.fm  # Default cutoff frequency
+        else:
+            pass
+        
+        nyquist = self.fs / 2  # Nyquist frequency
+        normal_cutoff = cutoff_freq / nyquist  # Normalized cutoff frequency
+        b, a = signal.butter(5, normal_cutoff, btype='low')  # Butterworth filter coefficients
+        m_hat = signal.filtfilt(b, a, m_hat)  # Apply low-pass filter to smooth
+        
+        return m_hat
+    
+    def add_awgn(self, s, snr_db):
+        """Add Additive White Gaussian Noise (AWGN) to signal"""
+        signal_power = np.mean(s ** 2)  # Signal power
+        
+        snr_linear = 10 ** (snr_db / 10)  # SNR in linear scale
+        noise_power = signal_power / snr_linear  # Required noise power
+        
+        noise = np.sqrt(noise_power) * np.random.randn(len(s))  # Gaussian noise
+        
+        r = s + noise  # Add noise to signal
+        
+        return r
+    
+    def compute_metrics(self, m, m_hat):
+        """Compute performance metrics"""
+        m_norm = (m - np.mean(m)) / np.std(m)  # Normalized original signal
+        m_hat_norm = (m_hat - np.mean(m_hat)) / np.std(m_hat)  # Normalized recovered signal
+        
+        scale = np.dot(m_norm, m_hat_norm) / np.dot(m_hat_norm, m_hat_norm)  # Scaling factor
+        m_hat_scaled = scale * m_hat_norm  # Scaled recovered signal
+        
+        mse = np.mean((m_norm - m_hat_scaled) ** 2)  # Mean Squared Error
+        
+        nmse = mse / np.mean(m_norm ** 2)  # Normalized MSE
+        
+        signal_power = np.mean(m_norm ** 2)  # Signal power
+        noise_power = mse  # Noise/error power
+        if noise_power > 0:
+            output_snr = 10 * np.log10(signal_power / noise_power)  # Output SNR in dB
+        else:
+            output_snr = np.inf  # Infinite SNR for perfect recovery
+        
+        return mse, nmse, output_snr
+    
+    def compute_spectrum(self, sig):
+        """Compute frequency spectrum using FFT"""
+        N = len(sig)  # Number of samples
+        spectrum = fft(sig)  # FFT of signal
+        freq = fftfreq(N, 1/self.fs)  # Frequency bins
+        
+        pos_mask = freq >= 0  # Mask for positive frequencies
+        freq = freq[pos_mask]  # Positive frequencies only
+        spectrum = spectrum[pos_mask]  # Corresponding spectrum values
+        
+        return freq, np.abs(spectrum)
+    
+    def plot_results(self, m, s_am, r_am, m_hat_am, s_fm, r_fm, m_hat_fm, 
+                     snr_db, metrics_am, metrics_fm):
+        """Create comprehensive visualization of results"""
+        fig = plt.figure(figsize=(16, 12))  # Create figure
+        
+        n_samples = min(200, len(self.t))  # Number of samples to plot
+        t_plot = self.t[:n_samples]  # Time vector for plotting
+        
+        # Row 1: Original message and AM signals
+        plt.subplot(4, 3, 1)
+        plt.plot(t_plot, m[:n_samples], 'b', linewidth=1.5)
+        plt.title('Original Message Signal m(t)', fontsize=10, fontweight='bold')
+        plt.xlabel('Time (s)')
+        plt.ylabel('Amplitude')
+        plt.grid(True, alpha=0.3)
+        
+        plt.subplot(4, 3, 2)
+        plt.plot(t_plot, s_am[:n_samples], 'r', linewidth=0.8)
+        plt.title('AM Modulated Signal', fontsize=10, fontweight='bold')
+        plt.xlabel('Time (s)')
+        plt.ylabel('Amplitude')
+        plt.grid(True, alpha=0.3)
+        
+        plt.subplot(4, 3, 3)
+        plt.plot(t_plot, r_am[:n_samples], 'orange', linewidth=0.8, alpha=0.7)
+        plt.title(f'AM with Noise (SNR={snr_db}dB)', fontsize=10, fontweight='bold')
+        plt.xlabel('Time (s)')
+        plt.ylabel('Amplitude')
+        plt.grid(True, alpha=0.3)
+        
+        # Row 2: FM signals
+        plt.subplot(4, 3, 4)
+        plt.plot(t_plot, r_fm[:n_samples], 'purple', linewidth=0.8, alpha=0.7)
+        plt.title(f'FM with Noise (SNR={snr_db}dB)', fontsize=10, fontweight='bold')
+        plt.xlabel('Time (s)')
+        plt.ylabel('Amplitude')
+        plt.grid(True, alpha=0.3)
+        
+        # Row 3: Frequency spectra
+        freq_m, spec_m = self.compute_spectrum(m)  # Message spectrum
+        freq_am, spec_am = self.compute_spectrum(s_am)  # AM spectrum
+        freq_fm, spec_fm = self.compute_spectrum(s_fm)  # FM spectrum
+        
+        plt.subplot(4, 3, 5)
+        plt.plot(freq_fm, spec_fm, 'g', linewidth=1)
+        plt.title('FM Spectrum', fontsize=10, fontweight='bold')
+        plt.xlabel('Frequency (Hz)')
+        plt.ylabel('Magnitude')
+        plt.xlim([self.fc - 10000, self.fc + 10000])
+        plt.grid(True, alpha=0.3)
+        
+        # Metrics comparison
+        plt.subplot(4, 3, 6)
+        metrics_names = ['MSE', 'NMSE', 'Output SNR (dB)']  # Metric names
+        am_values = list(metrics_am)  # AM metric values
+        fm_values = list(metrics_fm)  # FM metric values
+        
+        x = np.arange(len(metrics_names))  # X positions for bars
+        width = 0.35  # Bar width
+        
+        plt.bar(x - width/2, am_values, width, label='AM', color='red', alpha=0.7)
+        plt.bar(x + width/2, fm_values, width, label='FM', color='green', alpha=0.7)
+        plt.xlabel('Metric')
+        plt.ylabel('Value')
+        plt.title('Performance Comparison', fontsize=10, fontweight='bold')
+        plt.xticks(x, metrics_names, rotation=15, ha='right')
+        plt.legend()
+        plt.grid(True, alpha=0.3, axis='y')
+        
+        plt.tight_layout()
+        plt.show()
+
+
+def get_user_inputs():
+    """Get simulation parameters from user with validation"""
+    print("\n" + "=" * 60)
+    print("SIMULATION PARAMETER CONFIGURATION")
+    print("=" * 60)
+    
+    while True:
+        try:
+            snr_input = input("\nEnter SNR in dB (press Enter for default 20): ").strip()  # Get SNR input
+            if snr_input == "":
+                snr_db = 20  # Default SNR value
+                print(f"Using default SNR: {snr_db} dB")
+                break
+            else:
+                snr_db = float(snr_input)  # Convert to float
+                if -10 <= snr_db <= 50:
+                    break
+                else:
+                    pass
+            
+        except ValueError:
+            print("Invalid input. Please enter a number.")
+    
+    while True:
+        try:
+            ka_input = input("\nEnter AM modulation index ka (press Enter for default 0.5): ").strip()  # Get ka input
+            if ka_input == "":
+                ka = 0.5  # Default modulation index
+                print(f"Using default ka: {ka}")
+                break
+            else:
+                ka = float(ka_input)  # Convert to float
+                if ka > 0:
+                    if ka > 1.0:
+                        print(f"Warning: ka > 1.0 may cause over-modulation!")
+                    else:
+                        pass
+                    break
+                else:
+                    pass
+    
+        except ValueError:
+            print("Invalid input. Please enter a number.")
+    
+    while True:
+        try:
+            kf_input = input("\nEnter FM frequency sensitivity kf in Hz (press Enter for default 5000): ").strip()  # Get kf input
+            if kf_input == "":
+                kf = 5000  # Default frequency sensitivity
+                print(f"Using default kf: {kf} Hz")
+                break
+            else:
+                kf = float(kf_input)  # Convert to float
+                if kf >= 0:
+                    break
+                else:
+                    pass
+            
+        except ValueError:
+            print("Invalid input. Please enter a number.")
+    
+    print("CONFIGURATION SUMMARY")
+    print(f"SNR:                    {snr_db} dB")
+    print(f"AM Modulation Index:    {ka}")
+    print(f"FM Frequency Sensitivity: {kf} Hz")
+    
+    return snr_db, ka, kf
+
+
+def run_simulation():
+    """Main simulation function"""
+    
+    print("AM/FM Modulation and Demodulation Simulation")  # Print title
+    
+    snr_db, ka, kf = get_user_inputs()  # Get user parameters
+    
+    comm_sys = CommunicationSystem(fs=50000, duration=1.0, fc=10000, fm=1000)  # Initialize system
+    
+    m = comm_sys.generate_message(amplitude=1.0)  # Generate message signal
+    
+    s_am = comm_sys.am_modulate(m, ka=ka)  # AM modulation
+    
+    s_fm = comm_sys.fm_modulate(m, kf=kf)  # FM modulation
+    
+    r_am = comm_sys.add_awgn(s_am, snr_db)  # Add noise to AM signal
+    r_fm = comm_sys.add_awgn(s_fm, snr_db)  # Add noise to FM signal
+    
+    m_hat_am = comm_sys.am_demodulate(r_am)  # AM demodulation
+    
+    m_hat_fm = comm_sys.fm_demodulate(r_fm)  # FM demodulation
+    
+    metrics_am = comm_sys.compute_metrics(m, m_hat_am)  # Compute AM metrics
+    metrics_fm = comm_sys.compute_metrics(m, m_hat_fm)  # Compute FM metrics
+    
+    print("RESULTS")
+    print(f"\nAM Performance:")
+    print(f"  MSE:           {metrics_am[0]:.6f}")
+    print(f"  Output SNR:     {metrics_am[2]:.2f} dB")
+    
+    print(f"\nFM Performance:")
+    print(f"  MSE:           {metrics_fm[0]:.6f}")
+    print(f"  Output SNR:     {metrics_fm[2]:.2f} dB")
+    
+    if (metrics_am[0] < metrics_fm[0]):
+        print("\nAM is better than FM!")
+    else:
+        print("\nFM is better than AM!")
+
+    comm_sys.plot_results(m, s_am, r_am, m_hat_am, s_fm, r_fm, m_hat_fm, 
+                          snr_db, metrics_am, metrics_fm)  # Plot results
+
+
+if __name__ == "__main__":
+    run_simulation()  # Run the simulation
+
